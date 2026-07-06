@@ -16,72 +16,138 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-class HostType:
-    """Enumeration of supported Python hosts."""
-    value: str
-    
-    def __init__(self, value: str):
-        self.value = value
-    
+# Detection functions are defined ahead of `HostType` so each enum member
+# can be bound directly to the callable that detects it. Adding a new host
+# is then a single line in the enum body: NEW_HOST = ("new_host", _detectNewHost)
+def _detectUnreal() -> bool:
+    """Detect if running inside Unreal Engine."""
+    try:
+        import unreal  # type: ignore
+        # Try to access a basic Unreal API function
+        unreal.SystemLibrary.get_engine_version()
+        return True
+    except Exception:
+        return False
+
+
+def _detectMaya() -> bool:
+    """Detect if running inside Autodesk Maya."""
+    try:
+        import maya  # type: ignore
+        import maya.cmds  # type: ignore
+        return True
+    except ImportError:
+        return False
+
+
+def _detectMax() -> bool:
+    """Detect if running inside Autodesk 3ds Max."""
+    try:
+        import pymxs  # type: ignore
+        import pymxs.runtime  # type: ignore
+        return True
+    except ImportError:
+        return False
+
+
+def _detectHoudini() -> bool:
+    """Detect if running inside SideFX Houdini."""
+    try:
+        import hou  # type: ignore
+        return True
+    except ImportError:
+        return False
+
+
+def _detectBlender() -> bool:
+    """Detect if running inside Blender."""
+    try:
+        import bpy  # type: ignore
+        return True
+    except ImportError:
+        return False
+
+
+def _detectKrita() -> bool:
+    """Detect if running inside Krita."""
+    try:
+        import krita  # type: ignore
+        return True
+    except ImportError:
+        return False
+
+
+class HostType(str, Enum):
+    """Enumeration of supported Python host environments.
+
+    Each member is a string, enabling direct case-insensitive comparison
+    against string literals, and carries its own detection callable via
+    the ``detector`` attribute, so data and behavior live in one place.
+
+    Examples:
+    - Comparing against a string literal::
+        ```python
+        RuntimeDetector.getCurrentHost() == "standalone"  # True
+        ```
+
+    - Comparing against another member::
+        ```python
+        RuntimeDetector.getCurrentHost() == HostType.STANDALONE  # True
+        ```
+
+    - Adding a new host: define a ``_detectNewHost() -> bool`` function
+      above this class, then add one line to the member list below::
+        ```python
+        NEW_HOST = ("new_host", _detectNewHost)
+        ```
+
+    Note:
+        Member declaration order defines detection priority: `detect()`
+        checks members in the order they appear below.
+
+    """
+
+    def __new__(
+            cls, 
+            value: str, 
+            detector: Optional[Callable[[], bool]] = None
+            ) -> "HostType":
+        obj = str.__new__(cls, value)
+        obj._value_ = value
+        obj.detector = detector # type: ignore
+        return obj
+
     def __str__(self) -> str:
         return self.value
-    
+
     def __eq__(self, other: object) -> bool:
+        if isinstance(other, HostType):
+            return self is other
         if isinstance(other, str):
             return self.value.lower() == other.lower()
-        if isinstance(other, HostType):
-            return self.value == other.value
-        return False
-    
+        return NotImplemented
+
     def __hash__(self) -> int:
         return hash(self.value)
-    
-    # Class variables for each host type
-    STANDALONE = None  # type: ignore
-    UNREAL = None  # type: ignore
-    MAYA = None  # type: ignore
-    MAX = None  # type: ignore
-    HOUDINI = None  # type: ignore
-    BLENDER = None  # type: ignore
-    KRITA = None  # type: ignore
 
-
-# Initialize the class variables after the class is defined
-HostType.STANDALONE = HostType("standalone")
-HostType.UNREAL = HostType("unreal")
-HostType.MAYA = HostType("maya")
-HostType.MAX = HostType("max")
-HostType.HOUDINI = HostType("houdini")
-HostType.BLENDER = HostType("blender")
-HostType.KRITA = HostType("krita")
+    STANDALONE = ("standalone", None)
+    UNREAL = ("unreal", _detectUnreal)
+    MAYA = ("maya", _detectMaya)
+    MAX = ("max", _detectMax)
+    HOUDINI = ("houdini", _detectHoudini)
+    BLENDER = ("blender", _detectBlender)
+    KRITA = ("krita", _detectKrita)
 
 
 class RuntimeDetector:
     """Detects the current Python runtime environment and host type.
-    
-    Uses a registry pattern to allow registration of detection functions
-    for different hosts. The detection is performed once at import time
-    and cached for performance.
+
+    Iterates over `HostType` members in declaration order and calls each
+    member's bound `detector` callable, caching the result for performance.
     """
-    
-    _registry: dict[HostType, Callable[[], bool]] = {}
+
     _detected_host: Optional[HostType] = None
-    
-    @classmethod
-    def register(cls, host_type: HostType) -> Callable[[Callable[[], bool]], Callable[[], bool]]:
-        """Decorator to register a detection function for a specific host type.
-        
-        Args:
-            host_type: The host type to register detection for
-            
-        Returns:
-            A decorator that registers the decorated function
-        """
-        def decorator(detection_func: Callable[[], bool]) -> Callable[[], bool]:
-            cls._registry[host_type] = detection_func
-            return detection_func
-        return decorator
-    
+
     @classmethod
     def detect(cls) -> HostType:
         """Detect the current Python runtime environment.
@@ -92,11 +158,13 @@ class RuntimeDetector:
         """
         if cls._detected_host is not None:
             return cls._detected_host
-            
-        # Try each registered detection function
-        for host_type, detection_func in cls._registry.items():
+
+        # Try each host's bound detection function, in declaration order
+        for host_type in HostType:
+            if host_type.detector is None: # type: ignore
+                continue
             try:
-                if detection_func():
+                if host_type.detector(): # type: ignore
                     cls._detected_host = host_type
                     logger.debug(f"Detected host: {host_type.value}")
                     return host_type
@@ -130,68 +198,3 @@ class RuntimeDetector:
             True if the current environment matches the specified host type
         """
         return cls.detect() == host_type
-
-
-# Register default detection functions using decorators
-@RuntimeDetector.register(HostType.UNREAL)
-def _detectUnreal() -> bool:
-    """Detect if running inside Unreal Engine."""
-    try:
-        import unreal  # type: ignore
-        # Try to access a basic Unreal API function
-        unreal.SystemLibrary.get_engine_version()
-        return True
-    except Exception:
-        return False
-
-
-@RuntimeDetector.register(HostType.MAYA)
-def _detectMaya() -> bool:
-    """Detect if running inside Autodesk Maya."""
-    try:
-        import maya  # type: ignore
-        import maya.cmds  # type: ignore
-        return True
-    except ImportError:
-        return False
-
-
-@RuntimeDetector.register(HostType.MAX)
-def _detectMax() -> bool:
-    """Detect if running inside Autodesk 3ds Max."""
-    try:
-        import pymxs  # type: ignore
-        import pymxs.runtime  # type: ignore
-        return True
-    except ImportError:
-        return False
-
-
-@RuntimeDetector.register(HostType.HOUDINI)
-def _detectHoudini() -> bool:
-    """Detect if running inside SideFX Houdini."""
-    try:
-        import hou  # type: ignore
-        return True
-    except ImportError:
-        return False
-
-
-@RuntimeDetector.register(HostType.BLENDER)
-def _detectBlender() -> bool:
-    """Detect if running inside Blender."""
-    try:
-        import bpy  # type: ignore
-        return True
-    except ImportError:
-        return False
-
-
-@RuntimeDetector.register(HostType.KRITA)
-def _detectKrita() -> bool:
-    """Detect if running inside Krita."""
-    try:
-        import krita  # type: ignore
-        return True
-    except ImportError:
-        return False
