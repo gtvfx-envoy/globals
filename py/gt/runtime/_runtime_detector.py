@@ -10,17 +10,18 @@ __all__ = [
     ]
 
 from enum import Enum
-from dataclasses import dataclass, field
 from typing import Callable, Optional
 import logging
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass
 class HostType:
     """Enumeration of supported Python hosts."""
     value: str
+    
+    def __init__(self, value: str):
+        self.value = value
     
     def __str__(self) -> str:
         return self.value
@@ -31,9 +32,21 @@ class HostType:
         if isinstance(other, HostType):
             return self.value == other.value
         return False
+    
+    def __hash__(self) -> int:
+        return hash(self.value)
+    
+    # Class variables for each host type
+    STANDALONE = None  # type: ignore
+    UNREAL = None  # type: ignore
+    MAYA = None  # type: ignore
+    MAX = None  # type: ignore
+    HOUDINI = None  # type: ignore
+    BLENDER = None  # type: ignore
+    KRITA = None  # type: ignore
 
 
-# Class variables for each host type
+# Initialize the class variables after the class is defined
 HostType.STANDALONE = HostType("standalone")
 HostType.UNREAL = HostType("unreal")
 HostType.MAYA = HostType("maya")
