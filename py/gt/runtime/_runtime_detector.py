@@ -23,10 +23,11 @@ def _detectUnreal() -> bool:
     """Detect if running inside Unreal Engine."""
     try:
         import unreal  # type: ignore
-        # Try to access a basic Unreal API function
+        # AttributeError guards against API differences across engine
+        # versions when accessing this basic Unreal API function.
         unreal.SystemLibrary.get_engine_version()
         return True
-    except Exception:
+    except (ImportError, AttributeError):
         return False
 
 
