@@ -17,19 +17,29 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-class HostType(str, Enum):
+@dataclass
+class HostType:
     """Enumeration of supported Python hosts."""
-    STANDALONE = "standalone"
-    UNREAL = "unreal"
-    MAYA = "maya"
-    MAX = "max"
-    HOUDINI = "houdini"
-    BLENDER = "blender"
-    KRITA = "krita"
+    value: str
+    
+    def __str__(self) -> str:
+        return self.value
+    
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, str):
+            return self.value == other
+        if isinstance(other, HostType):
+            return self.value == other.value
+        return False
 
-    __str__ = lambda self: self.value  # type: ignore
-
-    __eq__ = lambda self, other: self.value == str(other)  # type: ignore
+    # Class variables for each host type
+    STANDALONE = HostType("standalone")
+    UNREAL = HostType("unreal")
+    MAYA = HostType("maya")
+    MAX = HostType("max")
+    HOUDINI = HostType("houdini")
+    BLENDER = HostType("blender")
+    KRITA = HostType("krita")
 
 
 class RuntimeDetector:
