@@ -27,7 +27,7 @@ class HostType:
     
     def __eq__(self, other: object) -> bool:
         if isinstance(other, str):
-            return self.value == other
+            return self.value.lower() == other.lower()
         if isinstance(other, HostType):
             return self.value == other.value
         return False
