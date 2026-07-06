@@ -32,16 +32,15 @@ class HostType:
             return self.value == other.value
         return False
 
-    def __post_init__(self):
-        # Initialize class variables after the class is constructed
-        if not hasattr(HostType, 'STANDALONE'):
-            HostType.STANDALONE = HostType("standalone")
-            HostType.UNREAL = HostType("unreal")
-            HostType.MAYA = HostType("maya")
-            HostType.MAX = HostType("max")
-            HostType.HOUDINI = HostType("houdini")
-            HostType.BLENDER = HostType("blender")
-            HostType.KRITA = HostType("krita")
+
+# Class variables for each host type
+HostType.STANDALONE = HostType("standalone")
+HostType.UNREAL = HostType("unreal")
+HostType.MAYA = HostType("maya")
+HostType.MAX = HostType("max")
+HostType.HOUDINI = HostType("houdini")
+HostType.BLENDER = HostType("blender")
+HostType.KRITA = HostType("krita")
 
 
 class RuntimeDetector:
