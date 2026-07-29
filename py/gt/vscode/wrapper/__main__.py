@@ -8,10 +8,9 @@ Invoked as the alias for the ``vscode`` envoy command::
         "environment": ["python_env.json", "vscode_env.json"]
     }
 
-Generates (or re-uses a cached) ``local_bundles.json`` from the bundles
-discovered under ``ENVOY_BNDL_ROOTS``, then launches VS Code with
-``ENVOY_BUNDLES_CONFIG`` set so that ``envoy`` commands running in VS Code
-terminal sessions resolve bundles from the pre-built list.
+Generates or reuses a cached ``local.estack`` from bundles discovered under
+``ENVOY_BNDL_ROOTS``, then launches VS Code with ``ENVOY_STACK`` set so Envoy
+commands in VS Code terminals resolve bundles from the generated Stack.
 
 Any arguments passed on the command line are forwarded verbatim to ``code``::
 
@@ -21,10 +20,13 @@ Any arguments passed on the command line are forwarded verbatim to ``code``::
     envoy vscode --wait file.py
 
 """
+
 from __future__ import annotations
 
 import logging
 import sys
+
+import envoy
 
 from . import _wrapper as wrapper
 
@@ -36,12 +38,12 @@ log = logging.getLogger(__name__)
 
 
 def main() -> None:
-    """Discover bundles, write local_bundles.json, and spawn VS Code."""
+    """Discover bundles, write the local Stack, and spawn VS Code."""
     extra_args = sys.argv[1:]
 
     try:
         proc = wrapper.launch(extra_args)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, RuntimeError, envoy.EnvoyError) as exc:
         log.error("%s", exc)
         sys.exit(1)
 
@@ -52,5 +54,4 @@ def main() -> None:
         sys.exit(proc.returncode)
 
 
-if __name__ == '__main__':
-    main()
+main()
