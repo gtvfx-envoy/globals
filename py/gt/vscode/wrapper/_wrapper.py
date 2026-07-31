@@ -1,19 +1,14 @@
-﻿"""VS Code wrapper — bundles-config pre-generation.
+"""Launch VS Code with an Envoy Stack generated from local bundles.
 
-Discovers all envoy bundles under ``ENVOY_BNDL_ROOTS`` and writes the result
-to a ``local_bundles.json`` file in a user-local directory.  The file is then
-injected into VS Code's environment as ``ENVOY_BUNDLES_CONFIG``, so that
-``envoy`` commands run in VS Code terminals resolve bundles from the cached
-list instead of performing a full git-repo scan each time.
+The wrapper discovers bundles under ``ENVOY_BNDL_ROOTS`` and writes a local
+``.estack`` file. VS Code inherits ``ENVOY_STACK`` so Envoy commands in its
+terminals use the same ordered bundle collection without repeating discovery.
 
-Staleness detection avoids re-scanning on every launch.  The scan is repeated
-only when:
-
-- ``ENVOY_BNDL_ROOTS`` changes (different set of roots).
-- Any root directory or its immediate subdirectories have a newer mtime
-  (catches new clones, deletions, or ``envoy_env/`` appearing in a repo).
+The cached Stack is regenerated when ``ENVOY_BNDL_ROOTS`` changes or when the
+bundle-root directory layout changes.
 
 """
+
 from __future__ import annotations
 
 import json
@@ -21,42 +16,62 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import envoy
 
 log = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
 
-_LOCAL_DATA = Path(os.environ.get('LOCALAPPDATA') or '~').expanduser()
-_CONFIG_DIR = _LOCAL_DATA / 'gt' / 'envoy'
+def _localDataRoot() -> Path:
+    """Return the platform-appropriate root for generated application data."""
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data).expanduser()
+        return Path.home() / "AppData" / "Local"
 
-#: Path where the generated bundles-config file is written.
-LOCAL_BUNDLES_PATH: Path = _CONFIG_DIR / 'local_bundles.json'
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches"
 
-#: Sidecar metadata file used for staleness detection.
-_META_PATH: Path = _CONFIG_DIR / 'local_bundles_meta.json'
+    xdg_cache_home = os.environ.get("XDG_CACHE_HOME")
+    if xdg_cache_home:
+        return Path(xdg_cache_home).expanduser()
+    return Path.home() / ".cache"
 
-# ---------------------------------------------------------------------------
-# Staleness detection
-# ---------------------------------------------------------------------------
 
-def _scan_mtimes(roots: list[str]) -> dict[str, float]:
-    """Return last-modified times for each root dir and its immediate children.
+_CONFIG_DIR = _localDataRoot() / "gt" / "envoy"
 
-    Two levels are sufficient to detect:
+#: Path where the generated local Stack is written.
+LOCAL_STACK_PATH: Path = _CONFIG_DIR / "local.estack"
 
-    - A new bundle cloned under a root (modifies the namespace dir's mtime).
-    - A bundle directory removed (same).
-    - ``envoy_env/`` added to or removed from an existing bundle (modifies the
-      bundle directory's mtime since it is a direct child of the namespace dir).
+#: Sidecar metadata used for staleness detection.
+_META_PATH: Path = _CONFIG_DIR / "local_stack_meta.json"
+
+
+def _splitBundleRoots(roots_value: str) -> list[str]:
+    """Split an ``ENVOY_BNDL_ROOTS`` value for the current platform."""
+    separator = ";" if os.name == "nt" else ":"
+    return [root.strip() for root in roots_value.split(separator) if root.strip()]
+
+
+def _scanMtimes(roots: list[str]) -> dict[str, float]:
+    """Return modification times for each root and its immediate children.
+
+    Two levels detect new or removed clones and changes to bundle marker
+    directories without recursively scanning every repository.
+
+    Args:
+        roots: Bundle discovery roots to inspect.
+
+    Returns:
+        A mapping of directory paths to modification times.
+
     """
     mtimes: dict[str, float] = {}
-    for root_str in roots:
-        root = Path(root_str)
+    for root_value in roots:
+        root = Path(root_value)
         if not root.is_dir():
             continue
         try:
@@ -65,158 +80,203 @@ def _scan_mtimes(roots: list[str]) -> dict[str, float]:
                 if child.is_dir():
                     mtimes[str(child)] = child.stat().st_mtime
         except OSError as exc:
-            log.debug("Could not stat %s: %s", root_str, exc)
+            log.debug("Could not stat %s: %s", root_value, exc)
     return mtimes
 
 
-def _is_stale(roots_str: str) -> bool:
-    """Return ``True`` if ``local_bundles.json`` should be regenerated."""
-    if not LOCAL_BUNDLES_PATH.exists() or not _META_PATH.exists():
+def _isStackStale(roots_value: str) -> bool:
+    """Return whether the generated local Stack should be regenerated."""
+    if not LOCAL_STACK_PATH.exists() or not _META_PATH.exists():
         return True
 
     try:
-        meta = json.loads(_META_PATH.read_text(encoding='utf-8'))
-    except Exception:
+        metadata = json.loads(_META_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
         return True
 
-    if meta.get('bndl_roots') != roots_str:
-        log.debug("ENVOY_BNDL_ROOTS changed — will regenerate local_bundles.json")
+    if not isinstance(metadata, dict):
         return True
 
-    sep = ';' if os.name == 'nt' else ':'
-    roots = [r.strip() for r in roots_str.split(sep) if r.strip()]
-    if _scan_mtimes(roots) != meta.get('depth2_mtimes', {}):
-        log.debug("Bundle root layout changed — will regenerate local_bundles.json")
+    if metadata.get("bndl_roots") != roots_value:
+        log.debug("ENVOY_BNDL_ROOTS changed; regenerating %s", LOCAL_STACK_PATH)
+        return True
+
+    roots = _splitBundleRoots(roots_value)
+    if _scanMtimes(roots) != metadata.get("depth2_mtimes", {}):
+        log.debug("Bundle root layout changed; regenerating %s", LOCAL_STACK_PATH)
+        return True
+
+    try:
+        envoy.Stack(LOCAL_STACK_PATH)
+    except (OSError, envoy.EnvoyError):
+        log.debug("Cached Stack is invalid; regenerating %s", LOCAL_STACK_PATH)
         return True
 
     return False
 
 
-# ---------------------------------------------------------------------------
-# Bundle config generation
-# ---------------------------------------------------------------------------
+def _stackDocument(bundle_paths: list[str]) -> dict[str, object]:
+    """Build the strict Stack document written by this wrapper.
 
-def write_local_bundles(*, force: bool = False) -> Path:
-    """Discover envoy bundles and write ``local_bundles.json``.
+    Args:
+        bundle_paths: Ordered, absolute bundle paths from Envoy discovery.
 
-    Skips regeneration when the cached file is already up to date (based on
-    mtime comparison of the bundle root directories).  Pass ``force=True`` to
-    unconditionally regenerate regardless of the staleness check.
+    Returns:
+        A JSON-serializable Envoy Stack document.
+
+    """
+    return {
+        "name": "local",
+        "namespace": "gt:local",
+        "source": {"type": "local"},
+        "metadata": {"generated_by": "gt.vscode.wrapper"},
+        "bundles": [{"path": bundle_path} for bundle_path in bundle_paths],
+    }
+
+
+def writeLocalStack(*, force: bool = False) -> Path:
+    """Discover Envoy bundles and write a validated local Stack.
 
     Args:
         force: Bypass staleness detection and always regenerate.
 
     Returns:
-        The path to the written (or unchanged) ``local_bundles.json``.
+        The path to the written or unchanged ``local.estack`` file.
+
+    Raises:
+        RuntimeError: No bundles are found under ``ENVOY_BNDL_ROOTS``.
+        envoy.EnvoyError: The generated Stack fails Envoy validation.
+
     """
-    sep = ';' if os.name == 'nt' else ':'
-    roots_str = os.environ.get('ENVOY_BNDL_ROOTS', '')
+    roots_value = os.environ.get("ENVOY_BNDL_ROOTS", "")
+    if not force and not _isStackStale(roots_value):
+        log.debug("Local Stack is up to date: %s", LOCAL_STACK_PATH)
+        return LOCAL_STACK_PATH
 
-    if not force and not _is_stale(roots_str):
-        log.debug("local_bundles.json is up to date: %s", LOCAL_BUNDLES_PATH)
-        return LOCAL_BUNDLES_PATH
-
-    log.debug("Scanning for envoy bundles under ENVOY_BNDL_ROOTS...")
+    log.debug("Scanning for Envoy bundles under ENVOY_BNDL_ROOTS")
     bundles = envoy.discoverBundlesAuto()
-    bundle_paths = [str(b.root) for b in bundles]
+    bundle_paths = [str(bundle.root) for bundle in bundles]
+    if not bundle_paths:
+        raise RuntimeError(
+            "No Envoy bundles were discovered. Set ENVOY_BNDL_ROOTS to one "
+            "or more directories containing bundles."
+        )
 
     _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    LOCAL_BUNDLES_PATH.write_text(
-        json.dumps({'bundles': bundle_paths}, indent=2),
-        encoding='utf-8',
+    LOCAL_STACK_PATH.write_text(
+        json.dumps(_stackDocument(bundle_paths), indent=2) + "\n",
+        encoding="utf-8",
     )
-    log.info("Wrote %d bundle(s) to %s", len(bundle_paths), LOCAL_BUNDLES_PATH)
 
-    roots = [r.strip() for r in roots_str.split(sep) if r.strip()]
+    # Validate against the installed Envoy version before launching VS Code.
+    envoy.Stack(LOCAL_STACK_PATH)
+    log.info("Wrote %d bundle(s) to %s", len(bundle_paths), LOCAL_STACK_PATH)
+
+    roots = _splitBundleRoots(roots_value)
     _META_PATH.write_text(
         json.dumps(
             {
-                'bndl_roots': roots_str,
-                'depth2_mtimes': _scan_mtimes(roots),
+                "bndl_roots": roots_value,
+                "depth2_mtimes": _scanMtimes(roots),
             },
             indent=2,
-        ),
-        encoding='utf-8',
+        )
+        + "\n",
+        encoding="utf-8",
     )
-    return LOCAL_BUNDLES_PATH
+    return LOCAL_STACK_PATH
 
 
-# ---------------------------------------------------------------------------
-# VS Code executable resolution
-# ---------------------------------------------------------------------------
+def _fallbackCodePaths() -> tuple[Path, ...]:
+    """Return conventional VS Code executable paths for this platform."""
+    if os.name == "nt":
+        local_app_data = _localDataRoot()
+        program_files = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+        return (
+            local_app_data / "Programs" / "Microsoft VS Code" / "bin" / "code.cmd",
+            local_app_data / "Programs" / "Microsoft VS Code" / "Code.exe",
+            program_files / "Microsoft VS Code" / "bin" / "code.cmd",
+            program_files / "Microsoft VS Code" / "Code.exe",
+        )
 
-_FALLBACK_CODE_PATHS: tuple[Path, ...] = (
-    # Per-user installer (most common on Windows)
-    Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'Microsoft VS Code' / 'Code.exe',
-    # System-wide installer
-    Path('C:/Program Files/Microsoft VS Code/Code.exe'),
-)
+    if sys.platform == "darwin":
+        return (
+            Path("/Applications/Visual Studio Code.app/Contents/MacOS/Electron"),
+            Path.home()
+            / "Applications"
+            / "Visual Studio Code.app"
+            / "Contents"
+            / "MacOS"
+            / "Electron",
+        )
+
+    return (Path("/usr/bin/code"), Path("/usr/local/bin/code"), Path("/snap/bin/code"))
 
 
-def resolve_code_exe() -> str:
-    """Return the absolute path to the VS Code executable.
+def resolveCodeExecutable() -> str:
+    """Return the VS Code executable path.
 
-    Resolution order:
+    Resolution checks ``VSCODE_EXE``, the ``code`` and ``code-insiders`` PATH
+    commands, then conventional Windows, macOS, or Linux install locations.
 
-    1. ``VSCODE_EXE`` environment variable — set via ``vscode_env.json`` for
-       non-standard install locations.
-    2. ``code`` on ``PATH`` via :func:`shutil.which`.
-    3. Standard per-user and system-wide Windows install paths.
+    Returns:
+        The resolved executable path or command.
 
     Raises:
-        FileNotFoundError: VS Code cannot be located by any of the above means.
+        FileNotFoundError: VS Code cannot be located.
+
     """
-    explicit = os.environ.get('VSCODE_EXE', '').strip()
-    if explicit and Path(explicit).exists():
-        return explicit
+    explicit = os.environ.get("VSCODE_EXE", "").strip()
+    if explicit and Path(explicit).expanduser().exists():
+        return str(Path(explicit).expanduser())
 
-    found = shutil.which('code')
-    if found:
-        return found
+    for command in ("code", "code-insiders"):
+        executable = shutil.which(command)
+        if executable:
+            return executable
 
-    for candidate in _FALLBACK_CODE_PATHS:
+    fallback_paths = _fallbackCodePaths()
+    for candidate in fallback_paths:
         if candidate.exists():
             return str(candidate)
 
-    paths_tried = ', '.join(str(p) for p in _FALLBACK_CODE_PATHS)
+    paths_tried = ", ".join(str(path) for path in fallback_paths)
     raise FileNotFoundError(
         "Cannot locate the VS Code executable. "
         f"Tried PATH and fallback locations ({paths_tried}). "
-        "Set VSCODE_EXE in vscode_env.json to override."
+        "Set VSCODE_EXE to override."
     )
 
 
-# ---------------------------------------------------------------------------
-# Launcher
-# ---------------------------------------------------------------------------
-
 def launch(extra_args: list[str]) -> subprocess.Popen:
-    """Generate ``local_bundles.json`` (if stale) and spawn VS Code.
+    """Generate a local Stack when stale and spawn VS Code.
 
-    The subprocess inherits the current process environment with
-    ``ENVOY_BUNDLES_CONFIG`` added, pointing to the freshly written (or
-    cached) ``local_bundles.json``.  Envoy commands executed in VS Code
-    terminal sessions will read this file instead of triggering a fresh
-    git-repo discovery scan.
+    VS Code receives ``ENVOY_STACK`` in a child-only environment. Obsolete
+    wrapper variables are removed so they cannot override or confuse the
+    current Stack selection.
 
     Args:
-        extra_args: Arguments forwarded verbatim to the ``code`` executable
-            (e.g. workspace paths, ``--new-window``, ``--wait``, etc.).
+        extra_args: Arguments forwarded verbatim to the VS Code executable.
 
     Returns:
-        The running :class:`subprocess.Popen` instance.
+        The running process.
 
     Raises:
-        FileNotFoundError: VS Code executable cannot be found.
+        FileNotFoundError: VS Code cannot be located.
+        RuntimeError: No Envoy bundles are discovered.
+        envoy.EnvoyError: The generated Stack fails Envoy validation.
+
     """
-    bundles_config = write_local_bundles()
-    code_exe = resolve_code_exe()
+    stack_path = writeLocalStack()
+    code_executable = resolveCodeExecutable()
 
-    # Inject ENVOY_BUNDLES_CONFIG into the current environment before spawning
-    # so it is visible to VS Code and to any envoy commands run from its
-    # terminals. envoy.proc.spawn with inherit_env=True copies os.environ, so
-    # setting the variable here is sufficient — no separate env dict needed.
-    os.environ['ENVOY_BUNDLES_CONFIG'] = str(bundles_config)
+    child_environment = os.environ.copy()
+    child_environment.pop("ENVOY_BUNDLES_CONFIG", None)
+    child_environment.pop("ENVOY_LOCAL_STACK", None)
+    child_environment["ENVOY_STACK"] = str(stack_path)
 
-    log.debug("Spawning VS Code: %s %s", code_exe, extra_args)
-    return envoy.proc.spawn([code_exe] + list(extra_args))
+    log.debug("Spawning VS Code: %s %s", code_executable, extra_args)
+    return subprocess.Popen(
+        [code_executable, *extra_args],
+        env=child_environment,
+    )
