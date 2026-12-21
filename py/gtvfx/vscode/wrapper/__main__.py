@@ -1,10 +1,10 @@
-"""Entry point for gt.vscode.wrapper.
+"""Entry point for gtvfx.vscode.wrapper.
 
 Invoked as the alias for the ``vscode`` envoy command::
 
     # envoy_env/commands.json
     "vscode": {
-        "alias": ["python", "-m", "gt.vscode.wrapper"],
+        "alias": ["python", "-m", "gtvfx.vscode.wrapper"],
         "environment": ["python_env.json", "vscode_env.json"]
     }
 
