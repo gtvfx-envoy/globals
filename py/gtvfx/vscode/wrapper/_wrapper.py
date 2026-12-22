@@ -126,7 +126,8 @@ def _stackDocument(bundle_paths: list[str]) -> dict[str, object]:
 
     """
     return {
-        "name": "local",
+        # The stack name comes from the ``local.estack`` file name, not a
+        # document field — the Envoy Stack schema rejects unknown fields.
         "namespace": "gt:local",
         "source": {"type": "local"},
         "metadata": {"generated_by": "gtvfx.vscode.wrapper"},
