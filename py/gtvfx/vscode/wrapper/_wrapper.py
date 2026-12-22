@@ -129,7 +129,7 @@ def _stackDocument(bundle_paths: list[str]) -> dict[str, object]:
         "name": "local",
         "namespace": "gt:local",
         "source": {"type": "local"},
-        "metadata": {"generated_by": "gt.vscode.wrapper"},
+        "metadata": {"generated_by": "gtvfx.vscode.wrapper"},
         "bundles": [{"path": bundle_path} for bundle_path in bundle_paths],
     }
 
